@@ -325,9 +325,21 @@ def get_dataset_info(file_path):
     return info
 
 
+# The train/test assignment shipped in the MetaboNet 1.x releases. Pinned so that
+# regenerating CTR3 from the raw study data reproduces the published test set exactly
+# (same subjects, same chronological cutoffs); the split helper propagates these labels
+# to every grid row, padding included, so neither side of the split has grid gaps.
+PUBLISHED_TEST_SUBJECTS = ['9', '10', '13']
+PUBLISHED_PARTIAL_SPLIT_DATES = {
+    '5': '2014-08-30 22:55:00',
+    '12': '2013-07-30 09:15:00',
+}
+
+
 def main():
-    """Main function to run the AZT1D parser with a hard-coded file path."""
-    # Hard-coded file path - update this to your actual AZT1D dataset path
+    """Main function to run the CTR3 parser with a hard-coded file path."""
+    from glupredkit.helpers.cli import add_subject_level_split
+
     file_path = "data/raw/CTR3_Public_Dataset/Data Tables"
 
     # Create parser instance
@@ -335,6 +347,11 @@ def main():
 
     # Process the data
     result = parser(file_path)
+    result = add_subject_level_split(
+        result,
+        test_subject_ids=PUBLISHED_TEST_SUBJECTS,
+        partial_split_dates=PUBLISHED_PARTIAL_SPLIT_DATES,
+    )
     result.to_csv('data/raw/CTR3.csv', index=False)
 
     print("Max insulin: ", result['insulin'].max())

@@ -290,3 +290,62 @@ def add_is_test_column(parsed_data, test_size):
     parsed_data = pd.concat(processed_dfs)
     return parsed_data
 
+
+def add_subject_level_split(parsed_data, test_size=0.1, partial_size=0.1, seed=23,
+                            test_subject_ids=None, partial_split_dates=None,
+                            data_columns=('CGM', 'insulin', 'carbs')):
+    """Subject-level train/test split: whole subjects to test, plus chronological partials.
+
+    Labels every row of the frame — including empty grid-padding rows — so that a
+    downstream partition on ``is_test`` keeps each subject's 5-minute grid contiguous
+    on both sides of the split:
+
+    - ``max(1, test_size)`` of subjects go wholly to test (``is_test=True`` on all rows).
+    - ``partial_size`` of the remaining subjects are cut chronologically at the midpoint
+      of their data-bearing rows: rows dated before the cutoff are train, at/after are
+      test, and ``subject_split_across_traintest=True`` on all of their rows.
+    - All other subjects are wholly train.
+
+    Pass ``test_subject_ids`` (iterable of ids) and ``partial_split_dates`` (dict of
+    id -> cutoff timestamp) to pin a previously published assignment instead of drawing
+    a new one — required to keep a released test set consistent across regenerations.
+    """
+    df = parsed_data.copy()
+    date_col = 'date' if 'date' in df.columns else 'timestamp'
+    df[date_col] = pd.to_datetime(df[date_col])
+    ids_as_str = df['id'].astype(str)
+
+    if test_subject_ids is None or partial_split_dates is None:
+        import numpy as np
+        rng = np.random.default_rng(seed)
+        subjects = sorted(ids_as_str.unique())
+        shuffled = list(rng.permutation(subjects))
+        n_test = max(1, int(len(subjects) * test_size))
+        n_partial = int((len(subjects) - n_test) * partial_size)
+        drawn_test = shuffled[:n_test]
+        drawn_partial = shuffled[n_test:n_test + n_partial]
+        if test_subject_ids is None:
+            test_subject_ids = drawn_test
+        if partial_split_dates is None:
+            partial_split_dates = {}
+            present = [c for c in data_columns if c in df.columns]
+            for sid in drawn_partial:
+                rows = df[ids_as_str == sid]
+                data_rows = rows[rows[present].notna().any(axis=1)] if present else rows
+                dates = data_rows[date_col].sort_values()
+                partial_split_dates[sid] = dates.iloc[len(dates) // 2]
+
+    test_subject_ids = {str(s) for s in test_subject_ids}
+    partial_split_dates = {str(k): pd.Timestamp(v) for k, v in partial_split_dates.items()}
+    overlap = test_subject_ids & set(partial_split_dates)
+    if overlap:
+        raise ValueError(f"Subjects cannot be both fully-test and partial: {sorted(overlap)}")
+
+    df['is_test'] = ids_as_str.isin(test_subject_ids)
+    df['subject_split_across_traintest'] = ids_as_str.isin(partial_split_dates)
+    for sid, cutoff in partial_split_dates.items():
+        mask = ids_as_str == sid
+        df.loc[mask, 'is_test'] = df.loc[mask, date_col] >= cutoff
+
+    return df
+
